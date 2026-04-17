@@ -1,11 +1,11 @@
 const https = require('https');
 const crypto = require('crypto');
 
-function makeJWT(serviceAccount) {
+function makeJWT(clientEmail, privateKey) {
   const now = Math.floor(Date.now() / 1000);
   const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
   const claim  = Buffer.from(JSON.stringify({
-    iss:   serviceAccount.client_email,
+    iss:   clientEmail,
     scope: 'https://www.googleapis.com/auth/datastore',
     aud:   'https://oauth2.googleapis.com/token',
     iat:   now,
@@ -15,7 +15,7 @@ function makeJWT(serviceAccount) {
   const toSign = `${header}.${claim}`;
   const sign   = crypto.createSign('SHA256');
   sign.update(toSign);
-  const signature = sign.sign(serviceAccount.private_key, 'base64url');
+  const signature = sign.sign(privateKey, 'base64url');
   return `${toSign}.${signature}`;
 }
 
@@ -33,16 +33,23 @@ function post(hostname, path, headers, body) {
 }
 
 export default async function handler(req, res) {
+  // Allow CORS so GitHub Pages can call this API
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
-  const serviceAccount = require('../serviceAccountKey.json');
-  const projectId      = serviceAccount.project_id;
+  const projectId   = process.env.FIREBASE_PROJECT_ID;
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+  const privateKey  = process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n');
 
   const { id: sessionId = '', var: device = '', taps: tapsRaw = '[]' } = req.body;
-  const taps = JSON.parse(tapsRaw);
+  let taps = [];
+  try { taps = JSON.parse(tapsRaw); } catch(e) { taps = []; }
 
   // Get OAuth token
-  const jwt = makeJWT(serviceAccount);
+  const jwt = makeJWT(clientEmail, privateKey);
   const tokenRes = await post(
     'oauth2.googleapis.com',
     '/token',
@@ -58,7 +65,7 @@ export default async function handler(req, res) {
     const duration = (start > 0 && end > 0) ? end - start : 0;
     return {
       update: {
-        name: `projects/${projectId}/databases/(default)/documents/tap_logs/${Date.now()}_${Math.random()}`,
+        name: `projects/${projectId}/databases/(default)/documents/tap_logs/${Date.now()}_${Math.random().toString(36).slice(2)}`,
         fields: {
           sessionId:         { stringValue:  sessionId },
           device:            { stringValue:  device },
@@ -79,7 +86,8 @@ export default async function handler(req, res) {
     `/v1/projects/${projectId}/databases/(default)/documents:batchWrite`,
     {
       'Content-Type':  'application/json',
-      'Authorization': `Bearer ${access_token}`
+      'Authorization': `Bearer ${access_token}`,
+      'Content-Length': Buffer.byteLength(JSON.stringify({ writes }))
     },
     JSON.stringify({ writes })
   );
